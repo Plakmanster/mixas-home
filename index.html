@@ -18,4 +18,4 @@ const count=matchMedia('(max-width:600px)').matches?40:80;
 for(let i=0;i<count;i++){const f=document.createElement('span');f.textContent=i%3===0?'•':'❄';f.style.left=Math.random()*100+'%';f.style.fontSize=(9+Math.random()*13)+'px';f.style.opacity=.55+Math.random()*.4;const duration=10+Math.random()*12;f.style.animationDuration=duration+'s';f.style.animationDelay=-Math.random()*duration+'s';f.style.setProperty('--drift',(Math.random()*140-70)+'px');layer.append(f)}
 document.body.append(layer);
 })();
-</script></body></html>
+</script><script id="context-menu-protection">document.addEventListener('contextmenu',function(e){e.preventDefault();});</script></body></html>
