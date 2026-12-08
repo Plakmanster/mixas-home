@@ -1,5 +1,27 @@
 {
   "framework": null,
   "cleanUrls": false,
-  "trailingSlash": false
+  "trailingSlash": false,
+  "images": {
+    "sizes": [
+      640,
+      852,
+      960,
+      1200,
+      1536
+    ],
+    "localPatterns": [
+      {
+        "pathname": "^/assets/rixtaria/rixtari[12356]\\.png$",
+        "search": ""
+      }
+    ],
+    "qualities": [
+      85
+    ],
+    "formats": [
+      "image/webp"
+    ],
+    "minimumCacheTTL": 86400
+  }
 }
