@@ -1,4 +1,4 @@
-name: Optimize and clean collection images
+name: Optimize inline image previews
 on:
   push:
     branches: [main]
@@ -6,9 +6,6 @@ on:
       - '.github/workflows/optimize-rixtaria.yml'
 permissions:
   contents: write
-concurrency:
-  group: image-maintenance
-  cancel-in-progress: false
 jobs:
   optimize:
     runs-on: ubuntu-latest
@@ -18,115 +15,79 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install Pillow==11.3.0
-      - name: Convert, validate and remove unused images
+      - name: Generate lighter previews and preserve full zoom
         run: |
           python - <<'PY'
           from PIL import Image, ImageOps, ImageChops, ImageStat
           from pathlib import Path
-          from urllib.parse import quote, unquote
-          import subprocess, re, json, os
-          
-          paths=[Path(x) for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\0') if x]
-          pages=sorted(p for p in paths if p.suffix.lower() in {'.html','.htm','.css','.js','.json','.md','.svg','.xml','.txt'} and '.github' not in p.parts)
-          docs={p:p.read_text(encoding='utf-8') for p in pages}
-          assets=sorted(p for p in paths if p.parts[0]=='assets' and p.suffix.lower() in {'.jpg','.jpeg','.png','.webp'})
-          def forms(p):
-              return [p.as_posix(),quote(p.as_posix(),safe='/')]
-          def used(p, sources):
-              return any(any(f in s for f in forms(p)) for s in sources.values())
-          active=[p for p in assets if used(p,docs)]
-          unused=[p for p in assets if not used(p,docs)]
-          assert len([p for p in pages if p.suffix=='.html'])==15
-          assert len(active)==96 and len(unused)==19, (len(active),len(unused))
-          assert not any('/_vercel/image' in s for s in docs.values())
-          before={p:p.stat().st_size for p in assets}
-          old_pages=dict(docs)
-          mapping={}
-          optimized=[]
-          def open_image(p):
+          import re, json, subprocess
+          from urllib.parse import unquote
+          pages=sorted(Path('.').glob('*.html'))
+          assets=[Path(x) for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\0') if x and x.startswith('assets/') and x.endswith('.webp')]
+          assert len(pages)==15 and len(assets)==96
+          created=[]
+          changes=[]
+          def preview(p,limit,q):
+              dest=p.with_name(p.stem+'-preview.webp')
+              assert not dest.exists(),dest
               with Image.open(p) as raw:
-                  assert getattr(raw,'n_frames',1)==1
                   im=ImageOps.exif_transpose(raw)
                   profile=im.info.get('icc_profile')
-                  return im.convert('RGBA' if ('A' in im.getbands() or 'transparency' in im.info) else 'RGB'),profile
-          def compare(a,b):
-              a=a.convert('RGB').resize((160,160),Image.Resampling.LANCZOS)
-              b=b.convert('RGB').resize((160,160),Image.Resampling.LANCZOS)
-              return sum(ImageStat.Stat(ImageChops.difference(a,b)).mean)/3
-          for p in active:
-              if p.suffix.lower()=='.webp' and before[p]<=250000: continue
-              dest=p.with_suffix('.webp')
-              if p.name=='Πολυτελές κρεβάτι σε ναυτικό μπλε και μπορντό.png': dest=p.parent/'aw2026-sentonia.webp'
-              if p.name=='file_00000000909081f4950c567628da209f.png': dest=p.parent/'aw2026-stromata.webp'
-              assert dest==p or not dest.exists(), dest
-              original,profile=open_image(p)
-              im=original.copy()
-              # If a corresponding unused source is demonstrably the same image, avoid double compression.
-              candidate=p.with_suffix('.png')
-              if p.suffix=='.webp' and candidate in unused:
-                  source,source_profile=open_image(candidate)
-                  if source.size==original.size and compare(source,original)<2.5:
-                      im,profile=source,source_profile
-              im.thumbnail((1800,1800),Image.Resampling.LANCZOS)
-              tmp=dest.with_name(dest.name+'.tmp')
-              opts={'icc_profile':profile} if profile else {}
-              for q in (90,87,84):
-                  im.save(tmp,'WEBP',quality=q,method=6,**opts)
-                  if tmp.stat().st_size<before[p]: break
-              if tmp.stat().st_size>=before[p]:
-                  tmp.unlink()
-                  print('Already compact; retained:',p)
-                  continue
-              with Image.open(tmp) as out:
-                  assert out.format=='WEBP' and out.size==im.size
+                  im=im.convert('RGBA' if 'A' in im.getbands() else 'RGB')
+                  im.thumbnail(limit,Image.Resampling.LANCZOS)
+                  im.save(dest,'WEBP',quality=q,method=6,**({'icc_profile':profile} if profile else {}))
+              if dest.stat().st_size>p.stat().st_size*.70:
+                  dest.unlink()
+                  return None
+              with Image.open(dest) as out:
+                  assert out.size==im.size and out.format=='WEBP'
                   out.load()
-                  assert compare(im,out)<5, p
-              tmp.replace(dest)
-              mapping[p]=dest
-              optimized.append((str(p),before[p],dest.stat().st_size))
-              if dest!=p:
-                  for page,s in docs.items():
-                      for old,new in zip(forms(p),forms(dest)): s=s.replace(old,new)
-                      docs[page]=s
-          # Remove only pre-existing unused raster assets and originals with validated replacements.
-          for p in unused:
-              assert not used(p,docs),p
-              p.unlink()
-          for p,dest in mapping.items():
-              if p!=dest:
-                  assert not used(p,docs) and dest.exists()
-                  p.unlink()
-          # Validate every original active image still has a referenced, decodable replacement.
-          expected={mapping.get(p,p) for p in active}
-          assert len(expected)==len(active)
-          for p in expected:
-              assert p.is_file() and used(p,docs),p
-              with Image.open(p) as im: im.verify()
-          for page,s in docs.items():
-              if page.suffix=='.html':
-                  old=old_pages[page]
-                  assert len(re.findall(r'<img\b',s,re.I))==len(re.findall(r'<img\b',old,re.I)),page
-                  for match in re.finditer(r'''(?:src|href)\s*=\s*["']([^"']+)["']|url\(\s*["']?([^)"']+)["']?\s*\)''',s):
-                      url=unquote((match.group(1) or match.group(2)).strip()).split('?')[0].split('#')[0].lstrip('/')
-                      if url.startswith('assets/'): assert Path(url).is_file(),(page,url)
-              if s!=old_pages[page]: page.write_text(s,encoding='utf-8')
-          # Static WebP files replace the legacy, PNG-only Vercel image optimization configuration.
-          config=Path('vercel.json')
-          cfg=json.loads(config.read_text())
-          if 'images' in cfg:
-              del cfg['images']
-              config.write_text(json.dumps(cfg,indent=2)+'\n')
-          after=sum(p.stat().st_size for p in expected)
-          print(json.dumps({'converted_or_recompressed':len(optimized),'unused_removed':len(unused),'active_images':len(expected),'before_repository_raster_bytes':sum(before.values()),'after_repository_raster_bytes':after,'before_active_bytes':sum(before[p] for p in active),'after_active_bytes':after,'remaining_non_webp':[str(p) for p in expected if p.suffix!='.webp'],'files':optimized},ensure_ascii=False))
-          for page,s in docs.items():
-              if page.suffix=='.html':
-                  print('PAGE',page,sum(before[p] for p in active if used(p,{page:old_pages[page]})),sum(p.stat().st_size for p in expected if used(p,{page:s})))
+                  assert sum(ImageStat.Stat(ImageChops.difference(im.convert('RGB').resize((160,160)),out.convert('RGB').resize((160,160)))).mean)/3<5
+              created.append(dest)
+              return dest
+          for page in pages:
+              old=page.read_text(encoding='utf-8')
+              home=page.name=='index.html'
+              zoom='large.src=img.src' in old
+              if not home and not zoom: continue
+              changes_page=[]
+              def repl(m):
+                  tag=m.group()
+                  match=re.search(r'\bsrc="(/?assets/[^"]+\.webp)"',tag)
+                  if not match or 'srcset=' in tag: return tag
+                  src=match.group(1)
+                  p=Path(unquote(src).lstrip('/'))
+                  assert p.is_file()
+                  if p.stat().st_size<(100000 if home else 180000): return tag
+                  dest=preview(p,(900,1050) if home else (1200,1350),85)
+                  if dest is None: return tag
+                  url=('/' if src.startswith('/') else '')+dest.as_posix()
+                  changes_page.append((str(p),p.stat().st_size,dest.stat().st_size))
+                  new=tag.replace('src="'+src+'"','src="'+url+'"',1)
+                  if not home:
+                      new=new.replace('src="'+url+'"','src="'+url+'" data-full="'+src+'"',1)
+                  return new
+              new=re.sub(r'<img\b[^>]*>',repl,old)
+              if not home and changes_page:
+                  new=new.replace('large.src=img.src','large.src=img.dataset.full||img.src')
+              if new!=old:
+                  assert len(re.findall(r'<img\b',old))==len(re.findall(r'<img\b',new))
+                  page.write_text(new,encoding='utf-8')
+              changes.append({'page':page.name,'images':len(changes_page),'inline_saved':sum(a-b for _,a,b in changes_page),'details':changes_page})
+          all_text='\n'.join(p.read_text(encoding='utf-8') for p in pages)
+          for p in assets+created:
+              assert p.as_posix() in all_text,p
+          for page in pages:
+              s=page.read_text(encoding='utf-8')
+              for m in re.finditer(r'(?:src|data-full|href)="(/?assets/[^"]+)"',s):
+                  assert Path(unquote(m.group(1)).lstrip('/')).is_file(),(page,m.group(1))
+          print(json.dumps({'new_previews':len(created),'inline_savings':sum(c['inline_saved'] for c in changes),'details':changes},ensure_ascii=False))
           PY
-      - name: Commit only validated changes
+      - name: Publish validated previews
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- assets '*.html' vercel.json
+          git add -A -- assets '*.html'
           if git diff --cached --quiet; then exit 0; fi
-          git commit -m "Optimize all collection images and remove unused assets"
+          git commit -m "Serve lighter gallery previews while retaining full zoom images"
           git push origin HEAD:main
